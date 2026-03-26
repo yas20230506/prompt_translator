@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <base href="$FLUTTER_BASE_HREF">
+  <meta charset="UTF-8">
+  <meta content="IE=Edge" http-equiv="X-UA-Compatible">
+  <meta name="description" content="リアルタイム会話翻訳プロンプターアプリ">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black">
+  <meta name="apple-mobile-web-app-title" content="Prompt Translator">
+  <link rel="apple-touch-icon" href="icons/Icon-192.png">
+  <link rel="icon" type="image/png" href="favicon.png"/>
+  <title>Prompt Translator</title>
+  <link rel="manifest" href="manifest.json">
+</head>
+<body>
+
+<!-- ========================================================
+     Web Speech API Bridge
+     Flutter (Dart) から JS関数を呼び出して音声認識を制御する
+     ======================================================== -->
+<script>
+(function() {
+  // SpeechRecognition のブラウザ対応
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  let recognition = null;
+  let _isRunning = false;
+  let _lang = 'ja-JP';   // 認識言語（自動検出のため複数対応）
+
+  // Flutter→JS コールバック登録用
+  window._speechCallbacks = {
+    onResult: null,   // function(text, detectedLang, isFinal)
+    onError:  null,   // function(error)
+    onEnd:    null,   // function()
+  };
+
+  // ── 対応確認 ────────────────────────────────────────────
+  window.speechRecognitionSupported = function() {
+    return !!SR;
+  };
+
+  // ── 開始 ────────────────────────────────────────────────
+  // langPair: 'ja,en' のようにカンマ区切りで渡す
+  window.startSpeechRecognition = function(langHint) {
+    if (!SR) return;
+    if (_isRunning) stopSpeechRecognition();
+
+    recognition = new SR();
+    recognition.continuous      = true;
+    recognition.interimResults  = true;
+    recognition.maxAlternatives = 1;
+
+    // 言語ヒントがあれば設定（なければ ja-JP をデフォルト）
+    // Chrome は lang を変えると認識精度が変わる
+    // 自動検出のため ja-JP と en-US を交互に試す戦略もあるが
+    // continuous モードでは単一 lang が安定するため ja-JP を使う
+    recognition.lang = langHint || 'ja-JP';
+
+    recognition.onresult = function(event) {
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const result    = event.results[i];
+        const text      = result[0].transcript.trim();
+        const isFinal   = result.isFinal;
+        if (!text) continue;
+
+        // 言語の簡易検出（Unicode文字種）
+        const detectedLang = detectLang(text);
+
+        if (window._speechCallbacks.onResult) {
+          window._speechCallbacks.onResult(text, detectedLang, isFinal);
+        }
+      }
+    };
+
+    recognition.onerror = function(event) {
+      // network / no-speech はよく起きるので INFO 扱い
+      const ignorable = ['no-speech', 'audio-capture'];
+      if (ignorable.includes(event.error)) return;
+      if (window._speechCallbacks.onError) {
+        window._speechCallbacks.onError(event.error);
+      }
+    };
+
+    recognition.onend = function() {
+      // continuous=true でも接続切れで onend が来ることがある
+      // _isRunning フラグが立っていれば再起動
+      if (_isRunning) {
+        try { recognition.start(); } catch(e) {}
+      } else {
+        if (window._speechCallbacks.onEnd) {
+          window._speechCallbacks.onEnd();
+        }
+      }
+    };
+
+    _isRunning = true;
+    try {
+      recognition.start();
+    } catch(e) {
+      _isRunning = false;
+      if (window._speechCallbacks.onError) {
+        window._speechCallbacks.onError('start-failed: ' + e.message);
+      }
+    }
+  };
+
+  // ── 停止 ────────────────────────────────────────────────
+  window.stopSpeechRecognition = function() {
+    _isRunning = false;
+    if (recognition) {
+      try { recognition.stop(); } catch(e) {}
+      recognition = null;
+    }
+  };
+
+  // ── 言語検出（Unicode）────────────────────────────────────
+  function detectLang(text) {
+    let ja = 0, en = 0, zh = 0, ko = 0;
+    for (const ch of text) {
+      const cp = ch.codePointAt(0);
+      if ((cp >= 0x3040 && cp <= 0x30FF) || (cp >= 0xFF65 && cp <= 0xFF9F)) ja++;
+      else if (cp >= 0x4E00 && cp <= 0x9FFF) zh++;
+      else if (cp >= 0xAC00 && cp <= 0xD7A3) ko++;
+      else if ((cp >= 0x41 && cp <= 0x5A) || (cp >= 0x61 && cp <= 0x7A)) en++;
+    }
+    const total = ja + en + zh + ko;
+    if (total === 0) return 'en';
+    if (ja / total > 0.15) return 'ja';
+    if (zh / total > 0.15) return 'zh';
+    if (ko / total > 0.15) return 'ko';
+    if (en / total > 0.10) return 'en';
+    return 'en';
+  }
+
+})();
+</script>
+
+<script src="flutter_bootstrap.js" async></script>
+</body>
+</html>
